@@ -1,0 +1,1 @@
+export const rupees = (paise: number) => `₹${(paise / 100).toFixed(2)}`;
