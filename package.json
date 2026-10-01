@@ -1,0 +1,15 @@
+{
+  "name": "smartfleet",
+  "private": true,
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "infra:up": "docker compose up -d",
+    "infra:down": "docker compose down",
+    "build:common": "pnpm --filter @smartfleet/common build",
+    "dev:gateway": "pnpm --filter api-gateway start:dev",
+    "dev:user": "pnpm --filter user-service start:dev",
+    "dev:restaurant": "pnpm --filter restaurant-service start:dev",
+    "dev:order": "pnpm --filter order-service start:dev",
+    "dev:web": "pnpm --filter frontend dev"
+  }
+}
