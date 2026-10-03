@@ -35,18 +35,25 @@ const data = [
 ];
 
 async function main() {
-  if ((await prisma.restaurant.count()) > 0) {
+  if ((await prisma.restaurant.count()) === 0) {
+    for (const r of data) {
+      const { items, ...restaurant } = r;
+      // Nested write: restaurant + menu + items are created atomically.
+      await prisma.restaurant.create({
+        data: { ...restaurant, ownerId: OWNER_ID, menus: { create: { name: 'Main Menu', items: { create: items } } } },
+      });
+    }
+    console.log(`Seeded ${data.length} restaurants`);
+  } else {
     console.log('Restaurants already seeded, skipping');
-    return;
   }
-  for (const r of data) {
-    const { items, ...restaurant } = r;
-    // Nested write: restaurant + menu + items are created atomically.
-    await prisma.restaurant.create({
-      data: { ...restaurant, ownerId: OWNER_ID, menus: { create: { name: 'Main Menu', items: { create: items } } } },
-    });
-  }
-  console.log(`Seeded ${data.length} restaurants`);
+
+  // Self-healing: make sure every restaurant has its PostGIS point.
+  const synced = await prisma.$executeRaw`
+    UPDATE "restaurants"
+    SET "location" = ST_SetSRID(ST_MakePoint("longitude", "latitude"), 4326)::geography
+    WHERE "location" IS NULL`;
+  console.log(`PostGIS location set for ${synced} restaurant(s)`);
 }
 
 main()
