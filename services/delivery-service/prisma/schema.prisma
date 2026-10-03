@@ -1,0 +1,62 @@
+generator client {
+  provider        = "prisma-client-js"
+  output          = "../generated/prisma"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DELIVERY_DATABASE_URL")
+  extensions = [postgis]
+}
+
+enum PartnerStatus {
+  OFFLINE
+  AVAILABLE
+  BUSY
+}
+
+enum DeliveryStatus {
+  PENDING
+  ACCEPTED
+  PICKED_UP
+  DELIVERED
+  CANCELLED
+}
+
+model DeliveryPartner {
+  id                String                               @id @default(uuid())
+  userId            String                               @unique // user-service user id
+  status            PartnerStatus                        @default(OFFLINE)
+  rating            Float                                @default(5)
+  activeDeliveries  Int                                  @default(0)
+  // Last-known snapshot (Redis holds the live position). Written by raw SQL only.
+  location          Unsupported("geography(Point,4326)")?
+  locationUpdatedAt DateTime?
+  createdAt         DateTime                             @default(now())
+  updatedAt         DateTime                             @updatedAt
+  deliveries        Delivery[]
+
+  @@index([location], type: Gist)
+  @@map("delivery_partners")
+}
+
+model Delivery {
+  id           String         @id @default(uuid())
+  orderId      String         @unique // one delivery per order; also makes creation idempotent
+  restaurantId String
+  pickupLat    Float
+  pickupLng    Float
+  dropLat      Float
+  dropLng      Float
+  status       DeliveryStatus @default(PENDING)
+  partnerId    String?
+  acceptedAt   DateTime?
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+  partner      DeliveryPartner? @relation(fields: [partnerId], references: [id])
+
+  @@index([partnerId, status])
+  @@index([status, createdAt])
+  @@map("deliveries")
+}

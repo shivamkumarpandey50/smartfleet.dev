@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
 import helmet from 'helmet';
+import Redis from 'ioredis';
 import {
   AllExceptionsFilter,
   ResponseInterceptor,
@@ -10,13 +11,20 @@ import {
 } from '@smartfleet/common';
 import { AppModule } from './app.module';
 import { createAuthMiddleware } from './http/auth.middleware';
-import { authLimiter, globalLimiter } from './http/rate-limit';
+import { createLimiters } from './http/rate-limit';
 import { serviceProxy } from './http/proxy';
 
 async function bootstrap() {
   // bodyParser off: the proxy must stream the raw body to the upstream service.
   const app = await NestFactory.create(AppModule, { bodyParser: false });
   const config = app.get(ConfigService);
+
+  // Redis must be up before the gateway starts (the rate-limit store loads its Lua scripts at boot).
+  const redis = new Redis(config.getOrThrow<string>('REDIS_URL'), { maxRetriesPerRequest: 1, commandTimeout: 1000 });
+  redis.on('error', (e) =>
+    console.warn(JSON.stringify({ level: 'warn', service: 'api-gateway', message: `redis: ${e.message}` })),
+  );
+  const { globalLimiter, authLimiter } = createLimiters(redis);
 
   app.use(requestIdMiddleware, createHttpLogger('api-gateway'), helmet());
   app.enableCors({ origin: config.get<string>('CORS_ORIGIN', 'http://localhost:5173'), credentials: true });
@@ -27,6 +35,7 @@ async function bootstrap() {
   const userSvc = serviceProxy(config.getOrThrow<string>('USER_SERVICE_URL'));
   const restaurantSvc = serviceProxy(config.getOrThrow<string>('RESTAURANT_SERVICE_URL'));
   const orderSvc = serviceProxy(config.getOrThrow<string>('ORDER_SERVICE_URL'));
+  const deliverySvc = serviceProxy(config.getOrThrow<string>('DELIVERY_SERVICE_URL'));
 
   app.use('/api/auth', userSvc);
   app.use('/api/users', userSvc);
@@ -34,6 +43,8 @@ async function bootstrap() {
   app.use('/api/restaurants', restaurantSvc);
   app.use('/api/orders', orderSvc);
   app.use('/api/admin/orders', orderSvc);
+  app.use('/api/deliveries', deliverySvc);
+  app.use('/api/admin/drivers', deliverySvc);
   // Note: /internal/* routes are NOT mounted, so they are unreachable from outside.
 
   app.useGlobalFilters(new AllExceptionsFilter());

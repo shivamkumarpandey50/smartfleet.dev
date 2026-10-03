@@ -1,11 +1,13 @@
 generator client {
-  provider = "prisma-client-js"
-  output   = "../generated/prisma"
+  provider        = "prisma-client-js"
+  output          = "../generated/prisma"
+  previewFeatures = ["postgresqlExtensions"]
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("RESTAURANT_DATABASE_URL")
+  provider   = "postgresql"
+  url        = env("RESTAURANT_DATABASE_URL")
+  extensions = [postgis]
 }
 
 model Restaurant {
@@ -17,6 +19,8 @@ model Restaurant {
   address     String
   latitude    Float
   longitude   Float
+  // Derived from latitude/longitude by raw SQL (Prisma cannot read or write PostGIS types).
+  location    Unsupported("geography(Point,4326)")?
   isOpen      Boolean  @default(true)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -25,6 +29,7 @@ model Restaurant {
   @@index([ownerId])
   @@index([cuisine, createdAt(sort: Desc)])
   @@index([createdAt(sort: Desc)])
+  @@index([location], type: Gist)
   @@map("restaurants")
 }
 
