@@ -14,6 +14,7 @@ export class LocationDto {
 
 export class CreateDeliveryDto {
   @IsString() @IsNotEmpty() orderId: string;
+  @IsString() @IsNotEmpty() customerId: string;
   @IsString() @IsNotEmpty() restaurantId: string;
   @IsLatitude() pickupLat: number;
   @IsLongitude() pickupLng: number;

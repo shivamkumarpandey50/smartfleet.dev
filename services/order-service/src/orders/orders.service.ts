@@ -1,7 +1,16 @@
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { AppException, AuthUser, Role, toCursorPage } from '@smartfleet/common';
+import { TOPICS } from '@smartfleet/kafka';
+import type {
+  OrderCancelledV1,
+  OrderConfirmedV1,
+  OrderCreatedV1,
+  OrderReadyV1,
+  PaymentCompletedV1,
+} from '@smartfleet/kafka';
 import { OrderStatus, PaymentMethod, Prisma } from '../../generated/prisma';
+import { outboxData } from '../outbox/outbox';
 import { PrismaService } from '../prisma/prisma.service';
 import { AdminListOrdersQueryDto, CreateOrderDto, ListOrdersQueryDto } from './orders.dto';
 import { OrderStateMachine } from './order-state-machine';
@@ -15,6 +24,20 @@ const detailInclude = {
   payment: true,
   history: { orderBy: { createdAt: 'asc' } },
 } satisfies Prisma.OrderInclude;
+
+interface OrderForEvent {
+  id: string;
+  customerId: string;
+  restaurantId: string;
+  restaurantName: string;
+  restaurantOwnerId: string;
+  restaurantLat: number | null;
+  restaurantLng: number | null;
+  deliveryLat: number;
+  deliveryLng: number;
+  deliveryAddress: string;
+  status: OrderStatus;
+}
 
 @Injectable()
 export class OrdersService {
@@ -44,7 +67,8 @@ export class OrdersService {
       return { item, quantity: line.quantity };
     });
 
-    const { restaurantId, restaurantName, restaurantOwnerId, restaurantOpen } = lines[0].item;
+    const { restaurantId, restaurantName, restaurantOwnerId, restaurantOpen, restaurantLat, restaurantLng } =
+      lines[0].item;
     if (lines.some((l) => l.item.restaurantId !== restaurantId)) {
       throw new AppException('MIXED_RESTAURANTS', 'An order can contain items from one restaurant only', 400);
     }
@@ -54,31 +78,47 @@ export class OrdersService {
     const subtotalPaise = lines.reduce((sum, l) => sum + l.item.pricePaise * l.quantity, 0);
 
     try {
-      // A nested create is one atomic database transaction (order + items + first history row).
-      return await this.prisma.order.create({
-        data: {
+      // One transaction: order + items + first history row + outbox event. Either all happen or none.
+      return await this.prisma.$transaction(async (tx) => {
+        const created = await tx.order.create({
+          data: {
+            customerId: user.id,
+            restaurantId,
+            restaurantName,
+            restaurantOwnerId,
+            restaurantLat,
+            restaurantLng,
+            subtotalPaise,
+            deliveryFeePaise: DELIVERY_FEE_PAISE,
+            totalPaise: subtotalPaise + DELIVERY_FEE_PAISE,
+            deliveryAddress: dto.deliveryAddress,
+            deliveryLat: dto.deliveryLat,
+            deliveryLng: dto.deliveryLng,
+            idempotencyKey: idempotencyKey ?? null,
+            items: {
+              create: lines.map((l) => ({
+                menuItemId: l.item.id,
+                name: l.item.name,
+                unitPricePaise: l.item.pricePaise,
+                quantity: l.quantity,
+              })),
+            },
+            history: { create: { fromStatus: null, toStatus: OrderStatus.CREATED, actorId: user.id, actorRole: user.role } },
+          },
+          include: detailInclude,
+        });
+
+        const payload: OrderCreatedV1 = {
+          orderId: created.id,
           customerId: user.id,
           restaurantId,
           restaurantName,
           restaurantOwnerId,
-          subtotalPaise,
-          deliveryFeePaise: DELIVERY_FEE_PAISE,
-          totalPaise: subtotalPaise + DELIVERY_FEE_PAISE,
-          deliveryAddress: dto.deliveryAddress,
-          deliveryLat: dto.deliveryLat,
-          deliveryLng: dto.deliveryLng,
-          idempotencyKey: idempotencyKey ?? null,
-          items: {
-            create: lines.map((l) => ({
-              menuItemId: l.item.id,
-              name: l.item.name,
-              unitPricePaise: l.item.pricePaise,
-              quantity: l.quantity,
-            })),
-          },
-          history: { create: { fromStatus: null, toStatus: OrderStatus.CREATED, actorId: user.id, actorRole: user.role } },
-        },
-        include: detailInclude,
+          totalPaise: created.totalPaise,
+          itemCount: created.items.length,
+        };
+        await tx.outboxEvent.create({ data: outboxData(TOPICS.ORDER_CREATED, created.id, payload, created.id) });
+        return created;
       });
     } catch (e) {
       // Two identical requests raced: the unique (customerId, idempotencyKey) index rejected the loser.
@@ -100,8 +140,9 @@ export class OrdersService {
       }
       if (order.payment) throw new AppException('ALREADY_PAID', 'Order is already paid', 409);
 
+      let transactionRef: string;
       try {
-        await tx.payment.create({
+        const payment = await tx.payment.create({
           data: {
             orderId,
             amountPaise: order.totalPaise,
@@ -110,10 +151,21 @@ export class OrdersService {
             transactionRef: `SIM-${randomUUID()}`,
           },
         });
+        transactionRef = payment.transactionRef;
       } catch (e) {
         if ((e as { code?: string }).code === 'P2002') throw new AppException('ALREADY_PAID', 'Order is already paid', 409);
         throw e;
       }
+
+      const payload: PaymentCompletedV1 = {
+        orderId,
+        customerId: order.customerId,
+        restaurantOwnerId: order.restaurantOwnerId,
+        amountPaise: order.totalPaise,
+        method,
+        transactionRef,
+      };
+      await tx.outboxEvent.create({ data: outboxData(TOPICS.PAYMENT_COMPLETED, orderId, payload, orderId) });
       return tx.order.findUniqueOrThrow({ where: { id: orderId }, include: detailInclude });
     });
   }
@@ -139,6 +191,10 @@ export class OrdersService {
       await tx.orderStatusHistory.create({
         data: { orderId, fromStatus: order.status, toStatus: to, actorId: actor.id, actorRole: actor.role, note },
       });
+
+      const event = this.statusEvent(order, to, actor, note);
+      if (event) await tx.outboxEvent.create({ data: outboxData(event.topic, orderId, event.payload, orderId) });
+
       return tx.order.findUniqueOrThrow({ where: { id: orderId }, include: detailInclude });
     });
   }
@@ -178,6 +234,52 @@ export class OrdersService {
       offset: q.offset,
       byStatus: grouped.map((g) => ({ status: g.status, count: g._count._all, totalPaise: g._sum.totalPaise ?? 0 })),
     };
+  }
+
+  /** Which status changes become Kafka events. Other changes (PREPARING, delivery steps) have no event yet. */
+  private statusEvent(
+    order: OrderForEvent,
+    to: OrderStatus,
+    actor: AuthUser,
+    note?: string,
+  ): { topic: string; payload: object } | null {
+    switch (to) {
+      case OrderStatus.CONFIRMED: {
+        const payload: OrderConfirmedV1 = {
+          orderId: order.id,
+          customerId: order.customerId,
+          restaurantId: order.restaurantId,
+          restaurantName: order.restaurantName,
+          pickupLat: order.restaurantLat,
+          pickupLng: order.restaurantLng,
+          dropLat: order.deliveryLat,
+          dropLng: order.deliveryLng,
+          deliveryAddress: order.deliveryAddress,
+        };
+        return { topic: TOPICS.ORDER_CONFIRMED, payload };
+      }
+      case OrderStatus.READY_FOR_PICKUP: {
+        const payload: OrderReadyV1 = {
+          orderId: order.id,
+          customerId: order.customerId,
+          restaurantName: order.restaurantName,
+        };
+        return { topic: TOPICS.ORDER_READY, payload };
+      }
+      case OrderStatus.CANCELLED: {
+        const payload: OrderCancelledV1 = {
+          orderId: order.id,
+          customerId: order.customerId,
+          restaurantOwnerId: order.restaurantOwnerId,
+          previousStatus: order.status,
+          cancelledByRole: actor.role,
+          reason: note ?? null,
+        };
+        return { topic: TOPICS.ORDER_CANCELLED, payload };
+      }
+      default:
+        return null;
+    }
   }
 
   private async page(where: Prisma.OrderWhereInput, q: { cursor?: string; limit: number }) {

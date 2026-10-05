@@ -1,0 +1,33 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("ANALYTICS_DATABASE_URL")
+}
+
+model DailyMetric {
+  day                DateTime @id @db.Date // UTC day
+  ordersCreated      Int      @default(0)
+  ordersConfirmed    Int      @default(0)
+  ordersCancelled    Int      @default(0)
+  paymentsCompleted  Int      @default(0)
+  revenuePaise       Int      @default(0) // fine for a demo; use BigInt for real volumes
+  deliveriesCreated  Int      @default(0)
+  deliveriesAccepted Int      @default(0)
+  updatedAt          DateTime @updatedAt
+
+  @@map("daily_metrics")
+}
+
+model ProcessedEvent {
+  id          String   @id @default(uuid())
+  consumer    String
+  eventId     String
+  processedAt DateTime @default(now())
+
+  @@unique([consumer, eventId])
+  @@map("processed_events")
+}

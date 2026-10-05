@@ -11,6 +11,8 @@ export interface CatalogItem {
   restaurantName: string;
   restaurantOwnerId: string;
   restaurantOpen: boolean;
+  restaurantLat: number;
+  restaurantLng: number;
 }
 
 /** Synchronous call to another service: always with a timeout, and a clean error when it is down. */

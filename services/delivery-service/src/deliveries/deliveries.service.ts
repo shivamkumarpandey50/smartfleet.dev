@@ -1,11 +1,32 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { AppException } from '@smartfleet/common';
-import { DeliveryStatus, PartnerStatus } from '../../generated/prisma';
+import { NonRetryableError, TOPICS } from '@smartfleet/kafka';
+import type {
+  DeliveryAcceptedV1,
+  DeliveryCreatedV1,
+  OrderCancelledV1,
+  OrderConfirmedV1,
+} from '@smartfleet/kafka';
+import { DeliveryStatus, PartnerStatus, Prisma } from '../../generated/prisma';
+import { outboxData } from '../outbox/outbox';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisLockService, type ReleaseLock } from '../redis/redis-lock.service';
 import { CreateDeliveryDto } from './deliveries.dto';
 
 const LOCK_TTL_MS = 10_000;
+const CONSUMER = 'delivery-service';
+// A delivery should already exist for orders cancelled from these states.
+const DELIVERY_EXPECTED = ['CONFIRMED', 'PREPARING', 'READY_FOR_PICKUP'];
+
+interface NewDelivery {
+  orderId: string;
+  customerId: string;
+  restaurantId: string;
+  pickupLat: number;
+  pickupLng: number;
+  dropLat: number;
+  dropLng: number;
+}
 
 @Injectable()
 export class DeliveriesService {
@@ -16,10 +37,10 @@ export class DeliveriesService {
     private readonly locks: RedisLockService,
   ) {}
 
-  /** Idempotent by orderId. In Part B the Kafka consumer for order.confirmed calls exactly this. */
+  /** Dev/admin path. Idempotent by orderId. */
   async create(dto: CreateDeliveryDto) {
     try {
-      return await this.prisma.delivery.create({ data: { ...dto } });
+      return await this.prisma.$transaction((tx) => this.insertDelivery(tx, dto));
     } catch (e) {
       if ((e as { code?: string }).code === 'P2002') {
         const existing = await this.prisma.delivery.findUnique({ where: { orderId: dto.orderId } });
@@ -27,6 +48,64 @@ export class DeliveriesService {
       }
       throw e;
     }
+  }
+
+  /** Kafka path: order.confirmed -> create the delivery. Safe against duplicate events. */
+  async createForOrderEvent(eventId: string, p: OrderConfirmedV1): Promise<void> {
+    if (p.pickupLat == null || p.pickupLng == null) {
+      throw new NonRetryableError(`order ${p.orderId} has no restaurant coordinates`);
+    }
+    const data: NewDelivery = {
+      orderId: p.orderId,
+      customerId: p.customerId,
+      restaurantId: p.restaurantId,
+      pickupLat: p.pickupLat,
+      pickupLng: p.pickupLng,
+      dropLat: p.dropLat,
+      dropLng: p.dropLng,
+    };
+
+    await this.prisma.$transaction(async (tx) => {
+      // Idempotency: claim the event and apply the effect atomically. A duplicate event claims nothing.
+      if (!(await this.claim(tx, eventId))) {
+        this.logger.log(`duplicate event ${eventId} ignored`);
+        return;
+      }
+      // Second safety net: orderId is unique on deliveries.
+      const existing = await tx.delivery.findUnique({ where: { orderId: p.orderId }, select: { id: true } });
+      if (existing) return;
+      await this.insertDelivery(tx, data);
+    });
+  }
+
+  /** Kafka path: order.cancelled -> cancel the delivery and free the partner. */
+  async cancelForOrder(eventId: string, p: OrderCancelledV1): Promise<void> {
+    if (!DELIVERY_EXPECTED.includes(p.previousStatus)) return; // never confirmed -> no delivery exists
+
+    await this.prisma.$transaction(async (tx) => {
+      if (!(await this.claim(tx, eventId))) return;
+
+      const delivery = await tx.delivery.findUnique({ where: { orderId: p.orderId } });
+      // order.confirmed and order.cancelled are DIFFERENT topics: Kafka orders only inside one partition,
+      // so "cancelled" can overtake "confirmed". Throwing makes the consumer retry until the delivery exists.
+      if (!delivery) throw new Error(`delivery for order ${p.orderId} does not exist yet`);
+
+      if (delivery.status !== DeliveryStatus.PENDING && delivery.status !== DeliveryStatus.ACCEPTED) {
+        this.logger.warn(`order ${p.orderId} cancelled but delivery is ${delivery.status}; nothing to do`);
+        return;
+      }
+      await tx.delivery.update({ where: { id: delivery.id }, data: { status: DeliveryStatus.CANCELLED } });
+      if (delivery.partnerId) {
+        await tx.deliveryPartner.updateMany({
+          where: { id: delivery.partnerId, status: PartnerStatus.BUSY },
+          data: { status: PartnerStatus.AVAILABLE },
+        });
+        await tx.deliveryPartner.updateMany({
+          where: { id: delivery.partnerId, activeDeliveries: { gt: 0 } },
+          data: { activeDeliveries: { decrement: 1 } },
+        });
+      }
+    });
   }
 
   /**
@@ -56,7 +135,7 @@ export class DeliveriesService {
       }
     } catch (e) {
       if (e instanceof AppException) throw e;
-      // Redis unavailable: continue, the conditional UPDATE below is still correct (just less contention control).
+      // Redis unavailable: continue, the conditional UPDATE below is still correct.
       this.logger.warn(`lock unavailable, relying on the database guard: ${(e as Error).message}`);
     }
 
@@ -77,10 +156,39 @@ export class DeliveriesService {
         if (busy.count !== 1) {
           throw new AppException('PARTNER_NOT_AVAILABLE', 'You are no longer available', 409); // rolls back the claim
         }
-        return tx.delivery.findUniqueOrThrow({ where: { id: deliveryId } });
+
+        const accepted = await tx.delivery.findUniqueOrThrow({ where: { id: deliveryId } });
+        const payload: DeliveryAcceptedV1 = {
+          deliveryId: accepted.id,
+          orderId: accepted.orderId,
+          customerId: accepted.customerId,
+          partnerId: partner.id,
+          partnerUserId: partner.userId,
+        };
+        await tx.outboxEvent.create({
+          data: outboxData(TOPICS.DELIVERY_ACCEPTED, accepted.orderId, payload, accepted.orderId),
+        });
+        return accepted;
       });
     } finally {
       if (release) await release();
     }
+  }
+
+  private async insertDelivery(tx: Prisma.TransactionClient, data: NewDelivery) {
+    const delivery = await tx.delivery.create({ data });
+    const payload: DeliveryCreatedV1 = {
+      deliveryId: delivery.id,
+      orderId: delivery.orderId,
+      customerId: delivery.customerId,
+    };
+    await tx.outboxEvent.create({ data: outboxData(TOPICS.DELIVERY_CREATED, delivery.orderId, payload, delivery.orderId) });
+    return delivery;
+  }
+
+  /** INSERT ... ON CONFLICT DO NOTHING: returns false for a duplicate without aborting the transaction. */
+  private async claim(tx: Prisma.TransactionClient, eventId: string): Promise<boolean> {
+    const { count } = await tx.processedEvent.createMany({ data: [{ consumer: CONSUMER, eventId }], skipDuplicates: true });
+    return count === 1;
   }
 }
