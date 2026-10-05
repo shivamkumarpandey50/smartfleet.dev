@@ -36,6 +36,8 @@ async function bootstrap() {
   const restaurantSvc = serviceProxy(config.getOrThrow<string>('RESTAURANT_SERVICE_URL'));
   const orderSvc = serviceProxy(config.getOrThrow<string>('ORDER_SERVICE_URL'));
   const deliverySvc = serviceProxy(config.getOrThrow<string>('DELIVERY_SERVICE_URL'));
+  const notificationSvc = serviceProxy(config.getOrThrow<string>('NOTIFICATION_SERVICE_URL'));
+  const analyticsSvc = serviceProxy(config.getOrThrow<string>('ANALYTICS_SERVICE_URL'));
 
   app.use('/api/auth', userSvc);
   app.use('/api/users', userSvc);
@@ -45,6 +47,8 @@ async function bootstrap() {
   app.use('/api/admin/orders', orderSvc);
   app.use('/api/deliveries', deliverySvc);
   app.use('/api/admin/drivers', deliverySvc);
+  app.use('/api/notifications', notificationSvc);
+  app.use('/api/admin/analytics', analyticsSvc);
   // Note: /internal/* routes are NOT mounted, so they are unreachable from outside.
 
   app.useGlobalFilters(new AllExceptionsFilter());

@@ -1,0 +1,24 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("NOTIFICATION_DATABASE_URL")
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  eventId   String
+  userId    String // recipient
+  type      String // event type, e.g. "order.confirmed"
+  title     String
+  body      String
+  createdAt DateTime @default(now())
+
+  // Idempotency: the same event can never create the same notification twice.
+  @@unique([eventId, userId])
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("notifications")
+}

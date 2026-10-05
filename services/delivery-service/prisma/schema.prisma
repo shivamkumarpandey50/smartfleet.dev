@@ -42,21 +42,45 @@ model DeliveryPartner {
 }
 
 model Delivery {
-  id           String         @id @default(uuid())
-  orderId      String         @unique // one delivery per order; also makes creation idempotent
+  id           String           @id @default(uuid())
+  orderId      String           @unique // one delivery per order; also makes creation idempotent
+  customerId   String
   restaurantId String
   pickupLat    Float
   pickupLng    Float
   dropLat      Float
   dropLng      Float
-  status       DeliveryStatus @default(PENDING)
+  status       DeliveryStatus   @default(PENDING)
   partnerId    String?
   acceptedAt   DateTime?
-  createdAt    DateTime       @default(now())
-  updatedAt    DateTime       @updatedAt
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
   partner      DeliveryPartner? @relation(fields: [partnerId], references: [id])
 
   @@index([partnerId, status])
   @@index([status, createdAt])
   @@map("deliveries")
+}
+
+/// Idempotency ledger: a consumer inserts (consumer, eventId) in the SAME transaction as its effect.
+model ProcessedEvent {
+  id          String   @id @default(uuid())
+  consumer    String
+  eventId     String
+  processedAt DateTime @default(now())
+
+  @@unique([consumer, eventId])
+  @@map("processed_events")
+}
+
+model OutboxEvent {
+  id          String    @id // = eventId of the envelope
+  topic       String
+  key         String
+  payload     Json
+  createdAt   DateTime  @default(now())
+  publishedAt DateTime?
+
+  @@index([publishedAt, createdAt])
+  @@map("outbox_events")
 }
