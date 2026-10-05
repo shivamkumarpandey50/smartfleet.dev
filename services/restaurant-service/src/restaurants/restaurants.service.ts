@@ -148,7 +148,7 @@ export class RestaurantsService {
   async lookupItems(ids: string[]) {
     const items = await this.prisma.menuItem.findMany({
       where: { id: { in: ids } },
-      include: { menu: { include: { restaurant: { select: { id: true, name: true, ownerId: true, isOpen: true } } } } },
+      include: { menu: { include: { restaurant: { select: { id: true, name: true, ownerId: true, isOpen: true, latitude: true, longitude: true } } } } },
     });
     return items.map((i) => ({
       id: i.id,
@@ -159,6 +159,8 @@ export class RestaurantsService {
       restaurantName: i.menu.restaurant.name,
       restaurantOwnerId: i.menu.restaurant.ownerId,
       restaurantOpen: i.menu.restaurant.isOpen,
+      restaurantLat: i.menu.restaurant.latitude,
+      restaurantLng: i.menu.restaurant.longitude,
     }));
   }
 
