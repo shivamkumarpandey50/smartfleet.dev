@@ -17,6 +17,7 @@ model DailyMetric {
   revenuePaise       Int      @default(0) // fine for a demo; use BigInt for real volumes
   deliveriesCreated  Int      @default(0)
   deliveriesAccepted Int      @default(0)
+  deliveriesDelivered Int      @default(0)
   updatedAt          DateTime @updatedAt
 
   @@map("daily_metrics")

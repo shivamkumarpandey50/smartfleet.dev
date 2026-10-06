@@ -1,6 +1,8 @@
 import { TOPICS } from '@smartfleet/kafka';
 import type {
   DeliveryAcceptedV1,
+  DeliveryDeliveredV1,
+  DeliveryPickedUpV1,
   EventEnvelope,
   OrderCancelledV1,
   OrderConfirmedV1,
@@ -56,6 +58,14 @@ export function buildNotifications(event: EventEnvelope): Draft[] {
     case TOPICS.DELIVERY_ACCEPTED: {
       const p = event.payload as DeliveryAcceptedV1;
       return [{ userId: p.customerId, title: 'Driver assigned', body: `A driver accepted your order #${short(p.orderId)}` }];
+    }
+    case TOPICS.DELIVERY_PICKED_UP: {
+      const p = event.payload as DeliveryPickedUpV1;
+      return [{ userId: p.customerId, title: 'Order picked up', body: `Your driver picked up order #${short(p.orderId)} and is on the way` }];
+    }
+    case TOPICS.DELIVERY_DELIVERED: {
+      const p = event.payload as DeliveryDeliveredV1;
+      return [{ userId: p.customerId, title: 'Order delivered', body: `Order #${short(p.orderId)} was delivered. Enjoy your meal!` }];
     }
     default:
       return []; // e.g. delivery.created: nobody to notify yet
