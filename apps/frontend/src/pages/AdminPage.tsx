@@ -66,6 +66,7 @@ function Overview() {
         <Stat label="Revenue" value={t ? rupees(t.revenuePaise) : undefined} />
         <Stat label="Deliveries created" value={t?.deliveriesCreated} />
         <Stat label="Deliveries accepted" value={t?.deliveriesAccepted} />
+        <Stat label="Deliveries delivered" value={t?.deliveriesDelivered} />
         <Stat label="Orders in database" value={orders.data?.total} />
       </div>
 

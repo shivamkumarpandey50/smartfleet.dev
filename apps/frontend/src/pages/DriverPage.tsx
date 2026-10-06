@@ -36,7 +36,7 @@ export default function DriverPage() {
   const mine = useQuery({
     queryKey: ['deliveries-mine'],
     queryFn: () => get<Delivery[]>('/deliveries/mine'),
-    refetchInterval: 5000,
+    refetchInterval: 3000,
   });
 
   const refresh = () => {
@@ -44,14 +44,19 @@ export default function DriverPage() {
     void qc.invalidateQueries({ queryKey: ['deliveries-available'] });
     void qc.invalidateQueries({ queryKey: ['deliveries-mine'] });
   };
-  const fail = (prefix: string) => (e: unknown) =>
+  const fail = (prefix: string) => (e: unknown) => {
     setMessage({ ok: false, text: `${prefix}: ${errorCode(e)} ${errorMessage(e)}` });
+    refresh();
+  };
 
   const setStatus = useMutation({
     mutationFn: (next: 'AVAILABLE' | 'OFFLINE') =>
-      patch<Partner>('/deliveries/partners/me/status', next === 'AVAILABLE' ? { status: next, lat: Number(lat), lng: Number(lng) } : { status: next }),
+      patch<Partner & { newOffers?: number }>(
+        '/deliveries/partners/me/status',
+        next === 'AVAILABLE' ? { status: next, lat: Number(lat), lng: Number(lng) } : { status: next },
+      ),
     onSuccess: (p) => {
-      setMessage({ ok: true, text: `You are now ${p.status}` });
+      setMessage({ ok: true, text: `You are now ${p.status}${p.newOffers ? `, ${p.newOffers} nearby delivery offer(s) received` : ''}` });
       refresh();
     },
     onError: fail('Status change failed'),
@@ -67,13 +72,28 @@ export default function DriverPage() {
   const accept = useMutation({
     mutationFn: (id: string) => post<Delivery>(`/deliveries/${id}/accept`, {}),
     onSuccess: (d) => {
-      setMessage({ ok: true, text: `You got order #${d.orderId.slice(0, 8)}` });
+      setMessage({ ok: true, text: `You got order #${d.orderId.slice(0, 8)}. Wait until the restaurant marks it ready, then pick it up.` });
       refresh();
     },
-    onError: (e) => {
-      fail('Accept failed')(e);
+    onError: fail('Accept failed'),
+  });
+
+  const pickup = useMutation({
+    mutationFn: (id: string) => post<Delivery>(`/deliveries/${id}/pickup`, {}),
+    onSuccess: (d) => {
+      setMessage({ ok: true, text: `Picked up order #${d.orderId.slice(0, 8)}. Now deliver it.` });
       refresh();
     },
+    onError: fail('Pickup failed'),
+  });
+
+  const complete = useMutation({
+    mutationFn: (id: string) => post<Delivery>(`/deliveries/${id}/complete`, {}),
+    onSuccess: (d) => {
+      setMessage({ ok: true, text: `Delivered order #${d.orderId.slice(0, 8)}. You are available again.` });
+      refresh();
+    },
+    onError: fail('Complete failed'),
   });
 
   function useMyLocation() {
@@ -88,6 +108,7 @@ export default function DriverPage() {
 
   const input = 'w-32 rounded border px-2 py-1 text-sm';
   const btn = 'rounded border px-3 py-1 text-sm disabled:opacity-40';
+  const busy = accept.isPending || pickup.isPending || complete.isPending;
 
   return (
     <div className="space-y-5">
@@ -113,22 +134,28 @@ export default function DriverPage() {
       </section>
 
       <section className="space-y-2">
-        <h2 className="font-medium">Available deliveries</h2>
-        {status !== 'AVAILABLE' && <p className="text-sm text-gray-500">Go online to see and accept deliveries.</p>}
-        {status === 'AVAILABLE' && available.data?.length === 0 && <p className="text-sm text-gray-500">No pending deliveries. Confirm an order as the restaurant owner.</p>}
-        {available.data?.map((d) => (
-          <div key={d.id} className="flex items-center justify-between rounded bg-white p-3 shadow-sm">
-            <div className="text-sm">
-              <p className="font-medium">Order #{d.orderId.slice(0, 8)} · created {timeOf(d.createdAt)}</p>
-              <p className="text-gray-600">
-                To pickup: {km(haversineMeters(Number(lat), Number(lng), d.pickupLat, d.pickupLng))} · pickup to drop: {km(haversineMeters(d.pickupLat, d.pickupLng, d.dropLat, d.dropLng))}
-              </p>
+        <h2 className="font-medium">Offers for you</h2>
+        {status !== 'AVAILABLE' && <p className="text-sm text-gray-500">Go online to receive offers.</p>}
+        {status === 'AVAILABLE' && available.data?.length === 0 && (
+          <p className="text-sm text-gray-500">No offers yet. A delivery is offered to the best nearby drivers when the restaurant accepts an order.</p>
+        )}
+        {available.data?.map((d) => {
+          const offer = d.offers?.[0];
+          return (
+            <div key={d.id} className="flex items-center justify-between rounded bg-white p-3 shadow-sm">
+              <div className="text-sm">
+                <p className="font-medium">Order #{d.orderId.slice(0, 8)} · created {timeOf(d.createdAt)}</p>
+                <p className="text-gray-600">
+                  {offer ? `Offer rank ${offer.rank} · ${km(offer.distanceMeters)} from the restaurant when offered · ` : ''}
+                  you to pickup now: {km(haversineMeters(Number(lat), Number(lng), d.pickupLat, d.pickupLng))} · pickup to drop: {km(haversineMeters(d.pickupLat, d.pickupLng, d.dropLat, d.dropLng))}
+                </p>
+              </div>
+              <button className="rounded bg-gray-900 px-3 py-1 text-sm text-white disabled:opacity-40" disabled={busy} onClick={() => accept.mutate(d.id)}>
+                Accept
+              </button>
             </div>
-            <button className="rounded bg-gray-900 px-3 py-1 text-sm text-white disabled:opacity-40" disabled={accept.isPending} onClick={() => accept.mutate(d.id)}>
-              Accept
-            </button>
-          </div>
-        ))}
+          );
+        })}
       </section>
 
       <section className="space-y-2">
@@ -136,8 +163,25 @@ export default function DriverPage() {
         {mine.data?.length === 0 && <p className="text-sm text-gray-500">None yet.</p>}
         {mine.data?.map((d) => (
           <div key={d.id} className="flex items-center justify-between rounded bg-white p-3 text-sm shadow-sm">
-            <span>Order #{d.orderId.slice(0, 8)} · accepted {d.acceptedAt ? timeOf(d.acceptedAt) : '-'}</span>
-            <span className="rounded bg-gray-100 px-2 py-0.5 text-xs">{d.status}</span>
+            <div>
+              <p className="font-medium">Order #{d.orderId.slice(0, 8)} <span className="ml-1 rounded bg-gray-100 px-2 py-0.5 text-xs">{d.status}</span></p>
+              {d.status === 'ACCEPTED' && (
+                <p className={d.readyForPickup ? 'text-green-700' : 'text-amber-700'}>
+                  {d.readyForPickup ? 'The order is ready, you can pick it up.' : 'Waiting for the restaurant to mark the order ready.'}
+                </p>
+              )}
+              {d.status === 'DELIVERED' && d.deliveredAt && <p className="text-gray-500">Delivered at {timeOf(d.deliveredAt)}</p>}
+            </div>
+            <div className="flex gap-2">
+              {d.status === 'ACCEPTED' && (
+                <button className={btn} disabled={busy || !d.readyForPickup} onClick={() => pickup.mutate(d.id)}>Pick up</button>
+              )}
+              {d.status === 'PICKED_UP' && (
+                <button className="rounded bg-gray-900 px-3 py-1 text-sm text-white disabled:opacity-40" disabled={busy} onClick={() => complete.mutate(d.id)}>
+                  Complete delivery
+                </button>
+              )}
+            </div>
           </div>
         ))}
       </section>

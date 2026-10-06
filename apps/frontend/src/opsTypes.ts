@@ -23,6 +23,7 @@ export interface DailyMetric {
   revenuePaise: number;
   deliveriesCreated: number;
   deliveriesAccepted: number;
+  deliveriesDelivered: number;
 }
 
 export interface AnalyticsSummary {
@@ -92,6 +93,10 @@ export interface Delivery {
   dropLng: number;
   status: 'PENDING' | 'ACCEPTED' | 'PICKED_UP' | 'DELIVERED' | 'CANCELLED';
   partnerId: string | null;
+  readyForPickup: boolean;
+  pickedUpAt: string | null;
+  deliveredAt: string | null;
+  offers?: { rank: number; distanceMeters: number }[];
   acceptedAt: string | null;
   createdAt: string;
 }
