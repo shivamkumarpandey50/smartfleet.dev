@@ -6,6 +6,8 @@ export const TOPICS = {
   ORDER_READY: 'order.ready',
   DELIVERY_CREATED: 'delivery.created',
   DELIVERY_ACCEPTED: 'delivery.accepted',
+  DELIVERY_PICKED_UP: 'delivery.picked_up',
+  DELIVERY_DELIVERED: 'delivery.delivered',
 } as const;
 
 export type TopicName = (typeof TOPICS)[keyof typeof TOPICS];

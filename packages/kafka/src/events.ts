@@ -61,3 +61,16 @@ export interface DeliveryAcceptedV1 {
   partnerId: string;
   partnerUserId: string;
 }
+export interface DeliveryPickedUpV1 {
+  deliveryId: string;
+  orderId: string;
+  customerId: string;
+  partnerId: string;
+}
+
+export interface DeliveryDeliveredV1 {
+  deliveryId: string;
+  orderId: string;
+  customerId: string;
+  partnerId: string;
+}
