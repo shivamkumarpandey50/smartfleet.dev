@@ -36,30 +36,51 @@ model DeliveryPartner {
   createdAt         DateTime                             @default(now())
   updatedAt         DateTime                             @updatedAt
   deliveries        Delivery[]
+  offers            DeliveryOffer[]
 
   @@index([location], type: Gist)
   @@map("delivery_partners")
 }
 
 model Delivery {
-  id           String           @id @default(uuid())
-  orderId      String           @unique // one delivery per order; also makes creation idempotent
-  customerId   String
-  restaurantId String
-  pickupLat    Float
-  pickupLng    Float
-  dropLat      Float
-  dropLng      Float
-  status       DeliveryStatus   @default(PENDING)
-  partnerId    String?
-  acceptedAt   DateTime?
-  createdAt    DateTime         @default(now())
-  updatedAt    DateTime         @updatedAt
-  partner      DeliveryPartner? @relation(fields: [partnerId], references: [id])
+  id             String           @id @default(uuid())
+  orderId        String           @unique // one delivery per order; also makes creation idempotent
+  customerId     String
+  restaurantId   String
+  pickupLat      Float
+  pickupLng      Float
+  dropLat        Float
+  dropLng        Float
+  status         DeliveryStatus   @default(PENDING)
+  partnerId      String?
+  readyForPickup Boolean          @default(false) // set by the order.ready event
+  acceptedAt     DateTime?
+  pickedUpAt     DateTime?
+  deliveredAt    DateTime?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+  partner        DeliveryPartner? @relation(fields: [partnerId], references: [id])
+  offers         DeliveryOffer[]
 
   @@index([partnerId, status])
   @@index([status, createdAt])
   @@map("deliveries")
+}
+
+/// A delivery offered to a partner by the assignment strategy. Accepting requires an offer.
+model DeliveryOffer {
+  id             String          @id @default(uuid())
+  deliveryId     String
+  partnerId      String
+  rank           Int // position chosen by the strategy (1 = best)
+  distanceMeters Float // partner to pickup point when the offer was made
+  createdAt      DateTime        @default(now())
+  delivery       Delivery        @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  partner        DeliveryPartner @relation(fields: [partnerId], references: [id], onDelete: Cascade)
+
+  @@unique([deliveryId, partnerId])
+  @@index([partnerId, createdAt])
+  @@map("delivery_offers")
 }
 
 /// Idempotency ledger: a consumer inserts (consumer, eventId) in the SAME transaction as its effect.

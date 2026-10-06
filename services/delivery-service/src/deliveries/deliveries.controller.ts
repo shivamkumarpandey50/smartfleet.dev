@@ -21,8 +21,8 @@ export class DeliveriesController {
   }
 
   @Get('available') @Auth(Role.DELIVERY_PARTNER)
-  available() {
-    return this.reads.available();
+  available(@CurrentUser() user: AuthUser) {
+    return this.reads.available(user.id);
   }
 
   @Get('mine') @Auth(Role.DELIVERY_PARTNER)

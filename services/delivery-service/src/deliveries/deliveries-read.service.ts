@@ -13,10 +13,11 @@ export class DeliveriesReadService {
     });
   }
 
-  /** Uses the (status, createdAt) index. */
-  available(limit = 20) {
+  /** Pending deliveries that were offered to this partner (uses the (status, createdAt) index). */
+  available(userId: string, limit = 20) {
     return this.prisma.delivery.findMany({
-      where: { status: DeliveryStatus.PENDING },
+      where: { status: DeliveryStatus.PENDING, offers: { some: { partner: { userId } } } },
+      include: { offers: { where: { partner: { userId } }, select: { rank: true, distanceMeters: true } } },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       take: limit,
     });
