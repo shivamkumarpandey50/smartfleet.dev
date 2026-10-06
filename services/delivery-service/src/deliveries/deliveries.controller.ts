@@ -3,6 +3,7 @@ import { Auth, AuthUser, CurrentUser, Role } from '@smartfleet/common';
 import {
   CreateDeliveryDto, ListPartnersQueryDto, LocationDto, NearbyQueryDto, SetStatusDto,
 } from './deliveries.dto';
+import { DeliveriesReadService } from './deliveries-read.service';
 import { DeliveriesService } from './deliveries.service';
 import { PartnersService } from './partners.service';
 
@@ -11,7 +12,23 @@ export class DeliveriesController {
   constructor(
     private readonly deliveries: DeliveriesService,
     private readonly partners: PartnersService,
+    private readonly reads: DeliveriesReadService,
   ) {}
+
+  @Get('partners/me') @Auth(Role.DELIVERY_PARTNER)
+  me(@CurrentUser() user: AuthUser) {
+    return this.reads.partnerMe(user.id);
+  }
+
+  @Get('available') @Auth(Role.DELIVERY_PARTNER)
+  available() {
+    return this.reads.available();
+  }
+
+  @Get('mine') @Auth(Role.DELIVERY_PARTNER)
+  mine(@CurrentUser() user: AuthUser) {
+    return this.reads.mine(user.id);
+  }
 
   @Patch('partners/me/status') @Auth(Role.DELIVERY_PARTNER)
   setStatus(@CurrentUser() user: AuthUser, @Body() dto: SetStatusDto) {
@@ -28,7 +45,7 @@ export class DeliveriesController {
     return this.deliveries.accept(id, user.id);
   }
 
-  // Dev-only until Kafka creates deliveries from order.confirmed (Part B).
+  // Development shortcut. Normal deliveries are created from the order.confirmed event.
   @Post() @Auth(Role.ADMIN)
   create(@Body() dto: CreateDeliveryDto) {
     return this.deliveries.create(dto);
