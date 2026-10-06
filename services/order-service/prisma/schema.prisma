@@ -112,3 +112,13 @@ model OutboxEvent {
   @@index([publishedAt, createdAt])
   @@map("outbox_events")
 }
+/// Idempotency ledger for events consumed by order-service (delivery.picked_up, delivery.delivered).
+model ProcessedEvent {
+  id          String   @id @default(uuid())
+  consumer    String
+  eventId     String
+  processedAt DateTime @default(now())
+
+  @@unique([consumer, eventId])
+  @@map("processed_events")
+}

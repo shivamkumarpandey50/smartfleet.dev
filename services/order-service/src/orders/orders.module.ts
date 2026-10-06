@@ -1,12 +1,14 @@
 import { Module } from '@nestjs/common';
 import { AdminEventsController } from './admin-events.controller';
 import { AdminEventsService } from './admin-events.service';
+import { DeliveryEventsConsumer } from './delivery-events.consumer';
+import { DeliverySyncService } from './delivery-sync.service';
 import { AdminOrdersController, OrdersController } from './orders.controller';
 import { OrdersService } from './orders.service';
 import { RestaurantClient } from './restaurant.client';
 
 @Module({
   controllers: [OrdersController, AdminOrdersController, AdminEventsController],
-  providers: [OrdersService, RestaurantClient, AdminEventsService],
+  providers: [OrdersService, RestaurantClient, AdminEventsService, DeliverySyncService, DeliveryEventsConsumer],
 })
 export class OrdersModule {}
