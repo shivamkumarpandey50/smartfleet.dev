@@ -4,6 +4,13 @@ import { errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import type { Role } from '../types';
 
+const HOME: Record<Role, string> = {
+  CUSTOMER: '/',
+  RESTAURANT_ADMIN: '/dashboard',
+  DELIVERY_PARTNER: '/driver',
+  ADMIN: '/admin',
+};
+
 export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
   const { login, register } = useAuth();
   const nav = useNavigate();
@@ -17,7 +24,7 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
     setError('');
     try {
       const user = mode === 'login' ? await login(form.email, form.password) : await register(form);
-      nav(user.role === 'RESTAURANT_ADMIN' ? '/dashboard' : '/');
+      nav(HOME[user.role]);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -35,6 +42,7 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
           <select className={input} value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })}>
             <option value="CUSTOMER">Customer</option>
             <option value="RESTAURANT_ADMIN">Restaurant owner</option>
+            <option value="DELIVERY_PARTNER">Delivery partner</option>
           </select>
         </>
       )}
