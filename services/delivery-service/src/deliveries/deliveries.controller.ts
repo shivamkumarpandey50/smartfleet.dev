@@ -5,14 +5,18 @@ import {
 } from './deliveries.dto';
 import { DeliveriesReadService } from './deliveries-read.service';
 import { DeliveriesService } from './deliveries.service';
+import { DeliveryActionsService } from './delivery-actions.service';
+import { DriverFlowService } from './driver-flow.service';
 import { PartnersService } from './partners.service';
 
 @Controller('deliveries')
 export class DeliveriesController {
   constructor(
     private readonly deliveries: DeliveriesService,
+    private readonly actions: DeliveryActionsService,
     private readonly partners: PartnersService,
     private readonly reads: DeliveriesReadService,
+    private readonly flow: DriverFlowService,
   ) {}
 
   @Get('partners/me') @Auth(Role.DELIVERY_PARTNER)
@@ -32,7 +36,7 @@ export class DeliveriesController {
 
   @Patch('partners/me/status') @Auth(Role.DELIVERY_PARTNER)
   setStatus(@CurrentUser() user: AuthUser, @Body() dto: SetStatusDto) {
-    return this.partners.setStatus(user.id, dto);
+    return this.flow.setStatus(user.id, dto);
   }
 
   @Post('partners/me/location') @HttpCode(200) @Auth(Role.DELIVERY_PARTNER)
@@ -42,7 +46,17 @@ export class DeliveriesController {
 
   @Post(':id/accept') @HttpCode(200) @Auth(Role.DELIVERY_PARTNER)
   accept(@Param('id') id: string, @CurrentUser() user: AuthUser) {
-    return this.deliveries.accept(id, user.id);
+    return this.actions.accept(id, user.id);
+  }
+
+  @Post(':id/pickup') @HttpCode(200) @Auth(Role.DELIVERY_PARTNER)
+  pickup(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+    return this.actions.pickup(id, user.id);
+  }
+
+  @Post(':id/complete') @HttpCode(200) @Auth(Role.DELIVERY_PARTNER)
+  complete(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+    return this.actions.complete(id, user.id);
   }
 
   // Development shortcut. Normal deliveries are created from the order.confirmed event.
