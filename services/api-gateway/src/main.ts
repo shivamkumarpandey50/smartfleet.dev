@@ -3,6 +3,7 @@ import { NestFactory } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
 import helmet from 'helmet';
 import Redis from 'ioredis';
+import { createProxyMiddleware } from 'http-proxy-middleware';
 import {
   AllExceptionsFilter,
   ResponseInterceptor,
@@ -19,7 +20,6 @@ async function bootstrap() {
   const app = await NestFactory.create(AppModule, { bodyParser: false });
   const config = app.get(ConfigService);
 
-  // Redis must be up before the gateway starts (the rate-limit store loads its Lua scripts at boot).
   const redis = new Redis(config.getOrThrow<string>('REDIS_URL'), { maxRetriesPerRequest: 1, commandTimeout: 1000 });
   redis.on('error', (e) =>
     console.warn(JSON.stringify({ level: 'warn', service: 'api-gateway', message: `redis: ${e.message}` })),
@@ -35,7 +35,8 @@ async function bootstrap() {
   const userSvc = serviceProxy(config.getOrThrow<string>('USER_SERVICE_URL'));
   const restaurantSvc = serviceProxy(config.getOrThrow<string>('RESTAURANT_SERVICE_URL'));
   const orderSvc = serviceProxy(config.getOrThrow<string>('ORDER_SERVICE_URL'));
-  const deliverySvc = serviceProxy(config.getOrThrow<string>('DELIVERY_SERVICE_URL'));
+  const deliveryUrl = config.getOrThrow<string>('DELIVERY_SERVICE_URL');
+  const deliverySvc = serviceProxy(deliveryUrl);
   const notificationSvc = serviceProxy(config.getOrThrow<string>('NOTIFICATION_SERVICE_URL'));
   const analyticsSvc = serviceProxy(config.getOrThrow<string>('ANALYTICS_SERVICE_URL'));
 
@@ -50,6 +51,17 @@ async function bootstrap() {
   app.use('/api/notifications', notificationSvc);
   app.use('/api/admin/analytics', analyticsSvc);
   // Note: /internal/* routes are NOT mounted, so they are unreachable from outside.
+
+  // Live tracking: browsers cannot send an Authorization header on a WebSocket, so the upgrade is passed through
+  // untouched and delivery-service authenticates the first message (the access token).
+  const wsProxy = createProxyMiddleware({
+    target: deliveryUrl,
+    ws: true,
+    changeOrigin: true,
+    pathRewrite: { '^/api/ws': '/ws' },
+  });
+  app.use('/api/ws', wsProxy);
+  if (wsProxy.upgrade) app.getHttpServer().on('upgrade', wsProxy.upgrade);
 
   app.useGlobalFilters(new AllExceptionsFilter());
   app.useGlobalInterceptors(new ResponseInterceptor());
