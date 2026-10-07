@@ -82,7 +82,27 @@ export async function patch<T>(url: string, body: object): Promise<T> {
   return r.data.data as T;
 }
 
+const SERVICES: [RegExp, string][] = [
+  [/^\/(auth|users)|^\/admin\/users/, 'user-service'],
+  [/^\/restaurants/, 'restaurant-service'],
+  [/^\/orders|^\/admin\/orders/, 'order-service'],
+  [/^\/deliveries|^\/admin\/drivers/, 'delivery-service'],
+  [/^\/notifications/, 'notification-service'],
+  [/^\/admin\/analytics/, 'analytics-service'],
+];
+
 export function errorMessage(e: unknown): string {
-  if (axios.isAxiosError(e)) return (e.response?.data as { message?: string } | undefined)?.message ?? e.message;
-  return 'Something went wrong';
+  if (!axios.isAxiosError(e)) return 'Something went wrong';
+  const status = e.response?.status;
+  const body = e.response?.data as { message?: string } | undefined;
+  // No response at all, or an empty 500 from the dev proxy: the gateway itself is not running.
+  if (!e.response || (status === 500 && !body?.message)) {
+    return 'Cannot reach the SmartFleet API. The gateway (port 3000) is probably not running. Start everything with .\\scripts\\dev.ps1 and reload this page.';
+  }
+  if (status === 502 || status === 504) {
+    const service = SERVICES.find(([re]) => re.test(e.config?.url ?? ''))?.[1] ?? 'A backend service';
+    return `${service} is not reachable right now (HTTP ${status}). It is probably stopped or still starting. Check Admin > System, or start it with .\\scripts\\dev.ps1.`;
+  }
+  if (status === 429) return 'Too many requests. Please wait a minute and try again.';
+  return body?.message ?? e.message;
 }
