@@ -1,0 +1,10 @@
+x-nodepath: &nodepath
+  NODE_PATH: /app/node_modules/.pnpm/node_modules
+services:
+  api-gateway:          { environment: *nodepath }
+  user-service:         { environment: *nodepath }
+  restaurant-service:   { environment: *nodepath }
+  order-service:        { environment: *nodepath }
+  delivery-service:     { environment: *nodepath }
+  notification-service: { environment: *nodepath }
+  analytics-service:    { environment: *nodepath }
