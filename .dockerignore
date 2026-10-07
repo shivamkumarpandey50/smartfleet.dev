@@ -1,0 +1,14 @@
+.git
+.github
+.vscode
+docs
+**/node_modules
+**/dist
+**/generated
+**/coverage
+**/*.log
+.env
+**/.env
+.env.*
+!.env.example
+infrastructure/kubernetes/secret.local.yaml
