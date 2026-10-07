@@ -1,0 +1,87 @@
+# Jobs run once. They are deleted and re-applied when you want to run them again.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kafka-init
+  namespace: smartfleet
+spec:
+  backoffLimit: 10
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      containers:
+        - name: init
+          image: apache/kafka:3.9.0
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              until /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:9092 >/dev/null 2>&1; do echo "waiting for kafka"; sleep 3; done
+              for t in order.created payment.completed order.confirmed order.cancelled order.ready delivery.created delivery.accepted delivery.picked_up delivery.delivered; do
+                /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic $t --partitions 3 --replication-factor 1
+                /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic $t.dlq --partitions 1 --replication-factor 1
+              done
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+  namespace: smartfleet
+spec:
+  backoffLimit: 10
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      containers:
+        - name: migrate
+          image: smartfleet/migrate:local
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SEED
+              value: "1"
+            - name: ADMIN_EMAIL
+              valueFrom:
+                configMapKeyRef:
+                  name: smartfleet-config
+                  key: ADMIN_EMAIL
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: smartfleet-secrets
+                  key: ADMIN_PASSWORD
+            - name: SEED_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: smartfleet-secrets
+                  key: SEED_PASSWORD
+            - name: USER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: smartfleet-secrets
+                  key: USER_DATABASE_URL
+            - name: RESTAURANT_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: smartfleet-secrets
+                  key: RESTAURANT_DATABASE_URL
+            - name: ORDER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: smartfleet-secrets
+                  key: ORDER_DATABASE_URL
+            - name: DELIVERY_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: smartfleet-secrets
+                  key: DELIVERY_DATABASE_URL
+            - name: NOTIFICATION_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: smartfleet-secrets
+                  key: NOTIFICATION_DATABASE_URL
+            - name: ANALYTICS_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: smartfleet-secrets
+                  key: ANALYTICS_DATABASE_URL
