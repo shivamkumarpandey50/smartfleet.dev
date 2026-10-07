@@ -1,0 +1,242 @@
+# The whole application in containers. Use it TOGETHER with docker-compose.yml (postgres, redis, kafka):
+#   docker compose -f docker-compose.yml -f docker-compose.app.yml up -d --build
+# Stop the host services first (.\scripts\dev.ps1 -Stop): two copies would share the same Kafka consumer groups.
+
+x-service: &service
+  restart: unless-stopped
+  mem_limit: 320m # a starting point, not a measured value: check `docker stats`
+
+x-env: &env
+  NODE_ENV: production
+  NODE_OPTIONS: "--max-old-space-size=160"
+
+x-healthcheck: &hc
+  interval: 15s
+  timeout: 5s
+  retries: 10
+  start_period: 25s
+
+x-wait-db: &wait-db
+  migrate:
+    condition: service_completed_successfully
+  redis:
+    condition: service_healthy
+
+x-wait-kafka: &wait-kafka
+  migrate:
+    condition: service_completed_successfully
+  kafka-init:
+    condition: service_completed_successfully
+  redis:
+    condition: service_healthy
+
+services:
+  # One-shot: create the Kafka topics (the same list as infrastructure/kafka/create-topics.ps1).
+  kafka-init:
+    image: apache/kafka:3.9.0
+    restart: "no"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        for t in order.created payment.completed order.confirmed order.cancelled order.ready delivery.created delivery.accepted delivery.picked_up delivery.delivered; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic $$t --partitions 3 --replication-factor 1
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic $$t.dlq --partitions 1 --replication-factor 1
+        done
+
+  # One-shot: apply Prisma migrations to all six databases and seed demo data.
+  migrate:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/service.Dockerfile
+      target: migrate
+    image: smartfleet/migrate:local
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SEED: "1"
+      ADMIN_EMAIL: ${ADMIN_EMAIL}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      SEED_PASSWORD: ${SEED_PASSWORD}
+      USER_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/smartfleet_user
+      RESTAURANT_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/smartfleet_restaurant
+      ORDER_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/smartfleet_order
+      DELIVERY_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/smartfleet_delivery
+      NOTIFICATION_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/smartfleet_notification
+      ANALYTICS_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/smartfleet_analytics
+
+  user-service:
+    <<: *service
+    build:
+      context: .
+      dockerfile: infrastructure/docker/service.Dockerfile
+      target: runtime
+      args:
+        SERVICE: user-service
+    image: smartfleet/user-service:local
+    depends_on: *wait-db
+    environment:
+      <<: *env
+      USER_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/smartfleet_user
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET}
+      JWT_ACCESS_TTL_SECONDS: "900"
+      REFRESH_TTL_DAYS: "7"
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  restaurant-service:
+    <<: *service
+    build:
+      context: .
+      dockerfile: infrastructure/docker/service.Dockerfile
+      target: runtime
+      args:
+        SERVICE: restaurant-service
+    image: smartfleet/restaurant-service:local
+    depends_on: *wait-db
+    environment:
+      <<: *env
+      RESTAURANT_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/smartfleet_restaurant
+      REDIS_URL: redis://redis:6379
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3002/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  order-service:
+    <<: *service
+    build:
+      context: .
+      dockerfile: infrastructure/docker/service.Dockerfile
+      target: runtime
+      args:
+        SERVICE: order-service
+    image: smartfleet/order-service:local
+    depends_on: *wait-kafka
+    environment:
+      <<: *env
+      ORDER_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/smartfleet_order
+      KAFKA_BROKERS: kafka:19092
+      RESTAURANT_SERVICE_URL: http://restaurant-service:3002
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3003/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  delivery-service:
+    <<: *service
+    build:
+      context: .
+      dockerfile: infrastructure/docker/service.Dockerfile
+      target: runtime
+      args:
+        SERVICE: delivery-service
+    image: smartfleet/delivery-service:local
+    depends_on: *wait-kafka
+    environment:
+      <<: *env
+      DELIVERY_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/smartfleet_delivery
+      REDIS_URL: redis://redis:6379
+      KAFKA_BROKERS: kafka:19092
+      ORDER_SERVICE_URL: http://order-service:3003
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET}
+      ASSIGNMENT_STRATEGY: nearest
+      OFFER_RADIUS_KM: "5"
+      OFFER_COUNT: "3"
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3004/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  notification-service:
+    <<: *service
+    build:
+      context: .
+      dockerfile: infrastructure/docker/service.Dockerfile
+      target: runtime
+      args:
+        SERVICE: notification-service
+    image: smartfleet/notification-service:local
+    depends_on: *wait-kafka
+    environment:
+      <<: *env
+      NOTIFICATION_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/smartfleet_notification
+      KAFKA_BROKERS: kafka:19092
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3005/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  analytics-service:
+    <<: *service
+    build:
+      context: .
+      dockerfile: infrastructure/docker/service.Dockerfile
+      target: runtime
+      args:
+        SERVICE: analytics-service
+    image: smartfleet/analytics-service:local
+    depends_on: *wait-kafka
+    environment:
+      <<: *env
+      ANALYTICS_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/smartfleet_analytics
+      KAFKA_BROKERS: kafka:19092
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3006/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  api-gateway:
+    <<: *service
+    build:
+      context: .
+      dockerfile: infrastructure/docker/service.Dockerfile
+      target: runtime
+      args:
+        SERVICE: api-gateway
+    image: smartfleet/api-gateway:local
+    ports:
+      - "3000:3000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      user-service:
+        condition: service_healthy
+      restaurant-service:
+        condition: service_healthy
+      order-service:
+        condition: service_healthy
+      delivery-service:
+        condition: service_healthy
+      notification-service:
+        condition: service_healthy
+      analytics-service:
+        condition: service_healthy
+    environment:
+      <<: *env
+      TRUST_PROXY: "1"
+      REDIS_URL: redis://redis:6379
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET}
+      CORS_ORIGIN: http://localhost:8080
+      USER_SERVICE_URL: http://user-service:3001
+      RESTAURANT_SERVICE_URL: http://restaurant-service:3002
+      ORDER_SERVICE_URL: http://order-service:3003
+      DELIVERY_SERVICE_URL: http://delivery-service:3004
+      NOTIFICATION_SERVICE_URL: http://notification-service:3005
+      ANALYTICS_SERVICE_URL: http://analytics-service:3006
+    healthcheck:
+      <<: *hc
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  frontend:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/frontend.Dockerfile
+    image: smartfleet/frontend:local
+    restart: unless-stopped
+    mem_limit: 64m
+    ports:
+      - "8080:80"
+    depends_on:
+      api-gateway:
+        condition: service_healthy
